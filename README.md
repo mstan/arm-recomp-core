@@ -24,12 +24,11 @@ types, and profile-specific code generation.
 
 ## Consumers
 
-This core is intended to be shared by:
+Public repositories that pin this core as a submodule today:
 
-- [ndsrecomp](https://github.com/mstan/ndsrecomp) for Nintendo DS ARM9/ARM7
-  static recompilation and runtime validation.
-- [gbarecomp](https://github.com/mstan/gbarecomp) for Game Boy Advance ARM7TDMI
-  recompilation.
+- [ndsrecomp](https://github.com/RetroPortingToolKit/ndsrecomp) — Nintendo DS
+- [gbarecomp](https://github.com/mstan/gbarecomp) — Game Boy Advance
+- [wiillr](https://github.com/mstan/wiillr) — Nintendo Wii
 
 The repository boundary mirrors the `m68k-recomp-core` pattern used by the
 68k-based recompilers: architecture code lives here, while each consumer keeps
@@ -79,3 +78,13 @@ Configure with `-DARM_RECOMP_CORE_BUILD_TESTS=ON` to run `packed_state_test`
 through CTest. It compares both common storage contracts across all Thumb
 encodings, deterministic ARM samples, exception banks and bus control/cycle
 transcripts. Consumer scheduler/device integration remains a consumer test.
+
+---
+
+<p align="center">
+  <sub><b>R.A.I.D. — Retro AI Development</b> · a Discord for AI-assisted retro reverse-engineering, decomp &amp; recomp</sub>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/Ad9BwSzctP"><img src=".github/raid-discord.png" alt="Join the Retro AI Development (R.A.I.D.) Discord" width="200"></a>
+</p>
