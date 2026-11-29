@@ -106,7 +106,29 @@ struct CodegenCtx {
 
     // A bounded local-CPU/RAM block, with prefix settlement on device access.
     bool native_region = false;
+
+    // Block CPU timing (the HLE CPU contract). Instead of an out-of-line
+    // runtime_should_yield() before and runtime_tick() after every
+    // instruction, cycles accumulate in the function-local `_blk` (declared by
+    // the caller at function entry, see block_timing_prologue()) and are
+    // charged once per block: at block leaders, which also run the yield
+    // check, and folded into the tick every control transfer already makes.
+    // Non-leader instructions test one global word (g_runtime_slow_path) and
+    // take the boundary only when an observer, a device store, a mode change
+    // or a debugger needs instruction granularity. Time stays deterministic
+    // for a build; devices, IRQ delivery and yields land at block boundaries.
+    // false (default) is the exact per-instruction LLE emission, byte for byte.
+    bool block_timing = false;
+    // Set by the caller for the instruction that starts a block in
+    // block_timing mode: span starts, in-body goto targets and resume aliases.
+    bool block_leader = false;
 };
+
+// Function-entry declaration required by block_timing bodies.
+inline const char* block_timing_prologue() { return "    uint32_t _blk = 0u;\n"; }
+// Charge a block's pending cycles before leaving through a path that does not
+// tick (function fall-through dispatch).
+inline const char* block_timing_flush() { return "    if (_blk) { runtime_tick(_blk); _blk = 0u; }\n"; }
 
 class ArmCodegen {
 public:
