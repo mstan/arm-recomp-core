@@ -1529,12 +1529,31 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
         return s.str();
     }
 
+    const bool block = ctx.block_timing;
+    // Block timing: the start of a block charges pending cycles and runs the
+    // yield check; any other instruction does so only when the runtime asks
+    // for instruction granularity (observers, a device store, a mode change).
+    const auto block_entry = [&](std::ostringstream& s) {
+        if (ctx.block_leader)
+            s << "    { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) return; }\n";
+        else
+            s << "    if (g_runtime_slow_path) { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) return; }\n";
+    };
+
     if (cond_never(ins.cond)) {
         // Never executes, but the instruction is still fetched: charge
         // the 1S fetch and advance PC, matching the interpreter's
         // condition-failed path (cycles_out = 1).
         std::ostringstream s;
         s << "    /* cond NV: never executes */\n";
+        if (block) {
+            s << "    g_cpu.R[15] = " << pc_expr(ins.pc, ctx) << ";\n";
+            block_entry(s);
+            s << "    g_cpu.R[15] = "
+              << pc_expr(ins.pc + (ins.thumb ? 2u : 4u), ctx) << ";\n";
+            s << "    _blk += " << cost_with_fetch(1u, ins.pc, ins.thumb, true, ctx) << ";\n";
+            return s.str();
+        }
         // Fingerprint at the current pc (pre-advance) so the armed insn trace
         // stays 1:1 with the interpreter, which fingerprints every fetched
         // instruction including condition-failed ones (MC-HP-002).
@@ -1552,12 +1571,18 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     // keeping R15 at the current instruction PC here is only for the
     // exception/IRQ resume state read by runtime_irq/runtime_swi.
     os << "    g_cpu.R[15] = " << pc_expr(ins.pc, ctx) << ";\n";
+    if (block) {
+        // runtime_block_boundary() runs the armed instruction fingerprint
+        // itself; arming it forces the boundary on every instruction.
+        block_entry(os);
+    } else {
     os << "    if (runtime_should_yield()) return;\n";
     // Per-instruction fingerprint (armed): record pre-execution state so the
     // recomp can be diffed against the interp oracle at identical cycle counts
     // (MC-HP-002). Placed AFTER the yield check so a yielded (not-executed)
     // instruction is not fingerprinted. Zero cost when disarmed.
     os << "    if (g_runtime_insn_trace) runtime_insn_fp();\n";
+    }
 
     // Per-instruction cycle accumulator. A conditional op starts at the
     // cond-fail cost (1S fetch) and the cond-pass block raises it to the
@@ -1595,7 +1620,20 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     // the condition block.
     const bool unconditional =
         cond_always(ins.cond) && !exec_cost_expr.empty();
-    os << "    uint32_t " << cyc_var << " = "
+    // Block timing folds the block's pending cycles into this instruction's
+    // accumulator, so every tick a lowering already makes (branches, PC
+    // writes, exception returns) charges the whole block, and the epilogue
+    // hands any untaken remainder back to _blk. SWI exception entry charges
+    // its own cost inside runtime_swi, so the block is charged first.
+    std::string pend;
+    if (block) {
+        if (ins.op == IrOp::SWI)
+            os << "    if (_blk) { runtime_tick(_blk); _blk = 0u; }\n";
+        pend = "_pend" + uniq_suffix(ins);
+        os << "    const uint32_t " << pend << " = _blk; _blk = 0u;\n";
+        pend += " + ";
+    }
+    os << "    uint32_t " << cyc_var << " = " << pend
        << (unconditional ? exec_cost_expr
                          : cost_with_fetch(1u, ins.pc, ins.thumb, true, ctx))
        << ";\n";
@@ -1603,7 +1641,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     emit_cond_open(os, ins.cond);
     const char* indent = indent_for(ins.cond);
     if (!unconditional && !exec_cost_expr.empty()) {
-        os << indent << cyc_var << " = " << exec_cost_expr << ";\n";
+        os << indent << cyc_var << " = " << pend << exec_cost_expr << ";\n";
     }
 
     bool ok = false;
@@ -1665,7 +1703,10 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     // cond-fail case (where _cyc is the 1-cycle fetch baseline).
     os << "    g_cpu.R[15] = "
        << pc_expr(ins.pc + (ins.thumb ? 2u : 4u), ctx) << ";\n";
-    os << "    runtime_tick(" << cyc_var << ");\n";
+    if (block)
+        os << "    _blk = " << cyc_var << ";\n";
+    else
+        os << "    runtime_tick(" << cyc_var << ");\n";
     return os.str();
 }
 
