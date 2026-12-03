@@ -173,7 +173,10 @@ public:
     // An additional alias/resume/fallback entry charges only its suffix, while
     // normal fall-through must skip that entry charge. External guards refund
     // the suffix before leaving, including the current instruction.
-    // Publish/settle a run before invoking a host callback that can unwind.
+    // Run mode replaces existing yield/boundary/tick calls with the accounted
+    // runtime_instruction_run_* C ABI. Those wrappers refund on exceptions;
+    // normal true yields are refunded here. Other unwinding callbacks must
+    // settle the pending run or make accounting unavailable.
     static std::string emit_instr(const Instr& i, const CodegenCtx& ctx,
                                   bool* not_implemented,
                                   const std::string& guest_instruction_counter,

@@ -111,11 +111,28 @@ body; normal fall-through skips that entry charge. Native-region fallback
 entries obey the same rule. Charge before the first external guard, and use
 `emit_instruction_run_refund` before a guard leaves without executing the
 current instruction. Accepted native regions bypass these charges and settle
-once. A consumer callback that can unwind must settle/cancel the pending run or
-make its accounting unavailable; the plain C emitter cannot catch host exceptions.
-These rules also apply to exact-timing BIOS bodies and runtime overlays. No
-CPU-state layout or runtime ABI changes are required. Empty counter expressions
-retain the existing output; the older single-instruction overload remains available.
+once. These rules also apply to exact-timing BIOS bodies and runtime overlays.
+
+Run mode replaces the existing safe-point calls with three consumer C ABI helpers:
+
+- `runtime_instruction_run_should_yield(uint64_t* counter, uint32_t remaining)`
+- `runtime_instruction_run_block_boundary(uint32_t pending_cycles, uint64_t* counter, uint32_t remaining)`
+- `runtime_instruction_run_tick(uint32_t cycles, uint64_t* counter, uint32_t remaining_after)`
+
+The first two preserve their original truth-value return; tick returns void.
+Each host wrapper calls the original operation and, only if it throws, subtracts
+its supplied suffix once and rethrows before crossing an overlay boundary. It
+leaves the counter untouched on every normal return, including a true yield:
+the emitted true-yield path already refunds that suffix. Post-instruction ticks
+receive `remaining - 1`; a SWI's pending-cycle preflush receives `remaining`
+because the SWI has not executed yet. Terminator-internal ticks have no future
+suffix and retain their original calls. No extra safe-point call is emitted.
+Other callbacks that can unwind must settle/cancel the pending run or make its
+accounting unavailable; the plain C emitter cannot catch arbitrary host exceptions.
+
+No CPU-state layout change is required. Existing runtime calls and generated
+output remain unchanged when run mode is off; the older single-instruction
+overload remains available.
 
 ## Interpreter storage contracts
 

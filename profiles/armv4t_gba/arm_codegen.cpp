@@ -1528,6 +1528,22 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
         ? "{ (" + guest_instruction_counter + ") -= " +
           std::to_string(run_remaining) + "u; return; }"
         : "return;";
+    // Replace existing safe-point calls, rather than adding callbacks. The
+    // consumer's host wrappers refund only when the original call throws.
+    // A normal true yield is still refunded by yield_return above.
+    const std::string run_args = run_accounting
+        ? ", &(" + guest_instruction_counter + "), " +
+          std::to_string(run_remaining) + "u" : std::string{};
+    const std::string should_yield = run_accounting
+        ? "runtime_instruction_run_should_yield(&(" + guest_instruction_counter +
+          "), " + std::to_string(run_remaining) + "u)"
+        : "runtime_should_yield()";
+    const auto tick_call = [&](const std::string& cycles, bool after_instruction) {
+        if (!run_accounting) return "runtime_tick(" + cycles + ")";
+        return "runtime_instruction_run_tick(" + cycles + ", &(" +
+            guest_instruction_counter + "), " +
+            std::to_string(run_remaining - (after_instruction ? 1u : 0u)) + "u)";
+    };
 
     if (ins.is_undefined) {
         std::ostringstream s;
@@ -1551,10 +1567,13 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     // yield check; any other instruction does so only when the runtime asks
     // for instruction granularity (observers, a device store, a mode change).
     const auto block_entry = [&](std::ostringstream& s) {
+        const std::string boundary = run_accounting
+            ? "runtime_instruction_run_block_boundary(_p" + run_args + ")"
+            : "runtime_block_boundary(_p)";
         if (ctx.block_leader)
-            s << "    { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) " << yield_return << " }\n";
+            s << "    { const uint32_t _p = _blk; _blk = 0u; if (" << boundary << ") " << yield_return << " }\n";
         else
-            s << "    if (g_runtime_slow_path) { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) " << yield_return << " }\n";
+            s << "    if (g_runtime_slow_path) { const uint32_t _p = _blk; _blk = 0u; if (" << boundary << ") " << yield_return << " }\n";
     };
 
     if (cond_never(ins.cond)) {
@@ -1580,8 +1599,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
         s << accounting;
         s << "    g_cpu.R[15] = "
           << pc_expr(ins.pc + (ins.thumb ? 2u : 4u), ctx) << ";\n";
-        s << "    runtime_tick("
-          << cost_with_fetch(1u, ins.pc, ins.thumb, true, ctx) << ");\n";
+        s << "    " << tick_call(cost_with_fetch(1u, ins.pc, ins.thumb, true, ctx), true) << ";\n";
         return s.str();
     }
 
@@ -1595,7 +1613,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
         // itself; arming it forces the boundary on every instruction.
         block_entry(os);
     } else {
-    os << "    if (runtime_should_yield()) " << yield_return << "\n";
+    os << "    if (" << should_yield << ") " << yield_return << "\n";
     // Per-instruction fingerprint (armed): record pre-execution state so the
     // recomp can be diffed against the interp oracle at identical cycle counts
     // (MC-HP-002). Placed AFTER the yield check so a yielded (not-executed)
@@ -1648,7 +1666,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     std::string pend;
     if (block) {
         if (ins.op == IrOp::SWI)
-            os << "    if (_blk) { runtime_tick(_blk); _blk = 0u; }\n";
+            os << "    if (_blk) { " << tick_call("_blk", false) << "; _blk = 0u; }\n";
         pend = "_pend" + uniq_suffix(ins);
         os << "    const uint32_t " << pend << " = _blk; _blk = 0u;\n";
         pend += " + ";
@@ -1730,7 +1748,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     if (block)
         os << "    _blk = " << cyc_var << ";\n";
     else
-        os << "    runtime_tick(" << cyc_var << ");\n";
+        os << "    " << tick_call(cyc_var, true) << ";\n";
     std::string source = os.str();
     if (ok && !accounting.empty()) source.insert(accounting_at, accounting);
     return source;
