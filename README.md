@@ -58,6 +58,34 @@ dispatch, CP15, live overlays, and bus fast paths in `ndsrecomp`; GBA keeps its
 runtime dispatch, symbol registration, overlay shims, and GBA bus/device model
 in `gbarecomp`.
 
+## GBA instruction accounting
+
+The `armv4t_gba` emitter has optional instruction-accounting overloads:
+
+```cpp
+ArmCodegen::emit_instr(instruction, context, &not_implemented,
+                      "g_runtime_compiled_guest_instructions");
+```
+
+The final argument names a consumer-owned `uint64_t` lvalue. The emitted code
+increments it inline after pre-execution yield checks and before a supported
+instruction's condition/body. Condition-failed and NV fetches count once;
+undefined or unsupported execution rejected by the emitter does not count.
+An unsupported conditional instruction still counts its surviving condition-
+failed fetch. Consumer RAM-byte guards must precede the emitted source.
+
+The matching `emit_block` overload forwards the expression per instruction.
+These are dynamic executed-instruction counts, distinct from the static
+`CodegenResult::emitted_count`. They do not estimate elided idle iterations or
+guest instruction equivalents for native service replacements. Native-region
+bodies omit the increment; the consumer settles the accepted region count once.
+The consumer owns counter storage and discards speculative/shadow counts. These
+counters belong outside canonical guest, save and netplay state.
+
+Existing overloads remain unchanged and use an empty expression, preserving
+their output without a new runtime symbol. `CodegenCtx` and CPU-state layouts
+are unchanged; the common and NDS profiles are unchanged.
+
 ## Interpreter storage contracts
 
 The common interpreter retains the structured `CPUState` API. An overload

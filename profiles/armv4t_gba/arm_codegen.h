@@ -23,6 +23,9 @@
 
 #pragma once
 
+// Consumers can retain the old emission API until this capability is present.
+#define ARMV4T_GBA_HAS_GUEST_INSTRUCTION_ACCOUNTING 1
+
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -145,11 +148,29 @@ public:
     static std::string emit_instr(const Instr& i, const CodegenCtx& ctx,
                                   bool* not_implemented);
 
+    // Optional consumer-owned guest instruction accounting. The expression
+    // must be a side-effect-free uint64_t lvalue. Generated code increments
+    // it inline once after pre-execution yield checks, including condition-
+    // failed fetches. The consumer's RAM guards must precede this source.
+    // Undefined/unimplemented rejection is not an executed instruction; an
+    // unsupported conditional op still counts if its condition fails.
+    // Empty preserves existing output and requires no runtime ABI symbol.
+    // Native-region bodies do not increment it: the consumer must settle
+    // the region's accepted instruction count once. Counter storage and any
+    // snapshot/discard of speculative execution remain consumer-owned and
+    // must not become guest CPU/save/netplay state or HLE-equivalent work.
+    static std::string emit_instr(const Instr& i, const CodegenCtx& ctx,
+                                  bool* not_implemented,
+                                  const std::string& guest_instruction_counter);
+
     // Block-level helper: invoke emit_instr on every entry,
     // concatenate the result, and report whether any instruction
     // fell through.
     static CodegenResult emit_block(const std::vector<Instr>& block,
                                     const CodegenCtx& ctx);
+    static CodegenResult emit_block(const std::vector<Instr>& block,
+                                    const CodegenCtx& ctx,
+                                    const std::string& guest_instruction_counter);
 };
 
 }  // namespace armv4t
