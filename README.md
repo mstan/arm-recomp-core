@@ -86,6 +86,54 @@ Existing overloads remain unchanged and use an empty expression, preserving
 their output without a new runtime symbol. `CodegenCtx` and CPU-state layouts
 are unchanged; the common and NDS profiles are unchanged.
 
+### Straight-line run accounting
+
+`ARMV4T_GBA_HAS_RUN_INSTRUCTION_ACCOUNTING` provides plain C emission with
+one counter addition per straight-line run. Emit `emit_instruction_run_begin`
+with the run length, then use the five-argument `emit_instr` overload with the
+number of instructions remaining, including the current one:
+
+```cpp
+out += ArmCodegen::emit_instruction_run_begin(counter, 2);
+out += ArmCodegen::emit_instr(first, context, &missing, counter, 2);
+out += ArmCodegen::emit_instr(last, context, &missing, counter, 1);
+```
+
+Ordinary instruction bodies emit no counter update in this form. An early
+pre-execution yield or an undefined/unsupported rejection refunds the unexecuted
+suffix; condition-failed and NV fetches remain counted. A control transfer must
+finish its run (`instruction_run_ends_after`); malformed longer suffixes are
+rejected by the emitter.
+
+Consumers split runs at actual control targets and disjoint spans. Additional
+alias/resume entries charge only their remaining suffix and enter the existing
+body; normal fall-through skips that entry charge. Native-region fallback
+entries obey the same rule. Charge before the first external guard, and use
+`emit_instruction_run_refund` before a guard leaves without executing the
+current instruction. Accepted native regions bypass these charges and settle
+once. These rules also apply to exact-timing BIOS bodies and runtime overlays.
+
+Run mode replaces the existing safe-point calls with three consumer C ABI helpers:
+
+- `runtime_instruction_run_should_yield(uint64_t* counter, uint32_t remaining)`
+- `runtime_instruction_run_block_boundary(uint32_t pending_cycles, uint64_t* counter, uint32_t remaining)`
+- `runtime_instruction_run_tick(uint32_t cycles, uint64_t* counter, uint32_t remaining_after)`
+
+The first two preserve their original truth-value return; tick returns void.
+Each host wrapper calls the original operation and, only if it throws, subtracts
+its supplied suffix once and rethrows before crossing an overlay boundary. It
+leaves the counter untouched on every normal return, including a true yield:
+the emitted true-yield path already refunds that suffix. Post-instruction ticks
+receive `remaining - 1`; a SWI's pending-cycle preflush receives `remaining`
+because the SWI has not executed yet. Terminator-internal ticks have no future
+suffix and retain their original calls. No extra safe-point call is emitted.
+Other callbacks that can unwind must settle/cancel the pending run or make its
+accounting unavailable; the plain C emitter cannot catch arbitrary host exceptions.
+
+No CPU-state layout change is required. Existing runtime calls and generated
+output remain unchanged when run mode is off; the older single-instruction
+overload remains available.
+
 ## Interpreter storage contracts
 
 The common interpreter retains the structured `CPUState` API. An overload

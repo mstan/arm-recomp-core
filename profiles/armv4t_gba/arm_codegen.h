@@ -25,6 +25,7 @@
 
 // Consumers can retain the old emission API until this capability is present.
 #define ARMV4T_GBA_HAS_GUEST_INSTRUCTION_ACCOUNTING 1
+#define ARMV4T_GBA_HAS_RUN_INSTRUCTION_ACCOUNTING 1
 
 #include <cstdint>
 #include <string>
@@ -162,6 +163,29 @@ public:
     static std::string emit_instr(const Instr& i, const CodegenCtx& ctx,
                                   bool* not_implemented,
                                   const std::string& guest_instruction_counter);
+
+    // Batched accounting: add the run length once at its entry, then supply
+    // the static suffix length (including this instruction) to this overload.
+    // It emits no ordinary per-instruction counter update. Pre-execution
+    // yields and rejected instructions refund that unexecuted suffix.
+    // Zero remaining retains the single-instruction overload's behaviour.
+    // A control transfer must be last; actual control targets start new runs.
+    // An additional alias/resume/fallback entry charges only its suffix, while
+    // normal fall-through must skip that entry charge. External guards refund
+    // the suffix before leaving, including the current instruction.
+    // Run mode replaces existing yield/boundary/tick calls with the accounted
+    // runtime_instruction_run_* C ABI. Those wrappers refund on exceptions;
+    // normal true yields are refunded here. Other unwinding callbacks must
+    // settle the pending run or make accounting unavailable.
+    static std::string emit_instr(const Instr& i, const CodegenCtx& ctx,
+                                  bool* not_implemented,
+                                  const std::string& guest_instruction_counter,
+                                  uint32_t remaining_including_current);
+    static bool instruction_run_ends_after(const Instr& i);
+    static std::string emit_instruction_run_begin(const std::string& counter,
+                                                  uint32_t count);
+    static std::string emit_instruction_run_refund(const std::string& counter,
+                                                   uint32_t remaining);
 
     // Block-level helper: invoke emit_instr on every entry,
     // concatenate the result, and report whether any instruction
