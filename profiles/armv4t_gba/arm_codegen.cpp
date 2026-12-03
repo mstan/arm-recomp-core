@@ -1507,7 +1507,8 @@ bool emit_swi(std::ostringstream& body, const Instr& ins,
 
 static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
                                    bool* not_implemented,
-                                   const std::string& guest_instruction_counter) {
+                                   const std::string& guest_instruction_counter,
+                                   uint32_t run_remaining) {
     if (ctx.runtime_arm_immediate && (ctx.runtime_pc_base.empty() ||
         !ArmCodegen::supports_runtime_arm_immediate(ins)))
         throw std::invalid_argument("live ARM immediate requires a guarded AL non-S MOV/ADD without PC operands");
@@ -1518,11 +1519,21 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
         throw std::invalid_argument("runtime PC base requires canonical RAM/cartridge IR");
     }
     if (not_implemented) *not_implemented = false;
+    const bool run_accounting = !ctx.native_region &&
+        !guest_instruction_counter.empty() && run_remaining != 0;
+    const std::string refund = run_accounting
+        ? ArmCodegen::emit_instruction_run_refund(guest_instruction_counter, run_remaining)
+        : std::string{};
+    const std::string yield_return = run_accounting
+        ? "{ (" + guest_instruction_counter + ") -= " +
+          std::to_string(run_remaining) + "u; return; }"
+        : "return;";
 
     if (ins.is_undefined) {
         std::ostringstream s;
         s << "    /* undefined instruction at 0x" << std::hex << ins.pc
           << std::dec << " */\n";
+        s << refund;
         s << "    runtime_unimplemented_op(\"undefined\", "
           << pc_expr(ins.pc, ctx) << ");\n";
         s << "    return;\n";
@@ -1533,7 +1544,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     // A native region settles its accepted count once, outside the body.
     // Ordinary code uses a scalar increment, independent of trace rings and
     // without adding a per-instruction runtime callback.
-    const std::string accounting = ctx.native_region || guest_instruction_counter.empty()
+    const std::string accounting = ctx.native_region || run_accounting || guest_instruction_counter.empty()
         ? std::string{} : "    ++(" + guest_instruction_counter + ");\n";
     const bool block = ctx.block_timing;
     // Block timing: the start of a block charges pending cycles and runs the
@@ -1541,9 +1552,9 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     // for instruction granularity (observers, a device store, a mode change).
     const auto block_entry = [&](std::ostringstream& s) {
         if (ctx.block_leader)
-            s << "    { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) return; }\n";
+            s << "    { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) " << yield_return << " }\n";
         else
-            s << "    if (g_runtime_slow_path) { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) return; }\n";
+            s << "    if (g_runtime_slow_path) { const uint32_t _p = _blk; _blk = 0u; if (runtime_block_boundary(_p)) " << yield_return << " }\n";
     };
 
     if (cond_never(ins.cond)) {
@@ -1584,7 +1595,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
         // itself; arming it forces the boundary on every instruction.
         block_entry(os);
     } else {
-    os << "    if (runtime_should_yield()) return;\n";
+    os << "    if (runtime_should_yield()) " << yield_return << "\n";
     // Per-instruction fingerprint (armed): record pre-execution state so the
     // recomp can be diffed against the interp oracle at identical cycle counts
     // (MC-HP-002). Placed AFTER the yield check so a yielded (not-executed)
@@ -1695,6 +1706,7 @@ static std::string emit_reference_instr(const Instr& ins, const CodegenCtx& ctx,
     }
 
     if (!ok) {
+        if (run_accounting) os << indent << refund;
         os << indent << "runtime_unimplemented_op(\""
            << ir_op_name(ins.op) << "\", " << pc_expr(ins.pc, ctx) << ");\n";
         os << indent << "return;\n";
@@ -1746,13 +1758,41 @@ std::string ArmCodegen::emit_instr(const Instr& ins, const CodegenCtx& ctx,
 std::string ArmCodegen::emit_instr(const Instr& ins, const CodegenCtx& ctx,
                                   bool* not_implemented,
                                   const std::string& guest_instruction_counter) {
-    if(!ctx.native_region) return emit_reference_instr(ins,ctx,not_implemented,guest_instruction_counter);
+    return emit_instr(ins, ctx, not_implemented, guest_instruction_counter, 0);
+}
+
+bool ArmCodegen::instruction_run_ends_after(const Instr& ins) {
+    return ins.is_branch || ins.is_pc_writing || writes_pc_nonbranch(ins) ||
+        ins.op == IrOp::B || ins.op == IrOp::BL || ins.op == IrOp::BX ||
+        ins.op == IrOp::BLX_reg || ins.op == IrOp::BL_suffix || ins.op == IrOp::SWI;
+}
+
+std::string ArmCodegen::emit_instruction_run_begin(const std::string& counter,
+                                                   uint32_t count) {
+    return counter.empty() || count == 0 ? std::string{} :
+        "    (" + counter + ") += " + std::to_string(count) + "u;\n";
+}
+
+std::string ArmCodegen::emit_instruction_run_refund(const std::string& counter,
+                                                    uint32_t remaining) {
+    return counter.empty() || remaining == 0 ? std::string{} :
+        "    (" + counter + ") -= " + std::to_string(remaining) + "u;\n";
+}
+
+std::string ArmCodegen::emit_instr(const Instr& ins, const CodegenCtx& ctx,
+                                  bool* not_implemented,
+                                  const std::string& guest_instruction_counter,
+                                  uint32_t run_remaining) {
+    if (!ctx.native_region && !guest_instruction_counter.empty() &&
+        run_remaining > 1 && instruction_run_ends_after(ins))
+        throw std::invalid_argument("Control transfer must finish its instruction accounting run");
+    if(!ctx.native_region) return emit_reference_instr(ins,ctx,not_implemented,guest_instruction_counter,run_remaining);
     if(!supports_native_region(ins) || !ctx.runtime_pc_base.empty() ||
        ctx.runtime_arm_immediate || (ctx.alu_immediate_override_pcs &&
        ctx.alu_immediate_override_pcs->count(ins.pc)))
         throw std::invalid_argument("Unsupported bounded native-region instruction");
     bool missing=false;
-    auto source=emit_reference_instr(ins,ctx,&missing,guest_instruction_counter);
+    auto source=emit_reference_instr(ins,ctx,&missing,guest_instruction_counter,0);
     if(missing) throw std::invalid_argument("Native-region instruction shape has no lowering");
     if(not_implemented) *not_implemented=false;
     // Admission already performed the yield/observer checks. No device event

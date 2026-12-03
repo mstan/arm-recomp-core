@@ -86,6 +86,37 @@ Existing overloads remain unchanged and use an empty expression, preserving
 their output without a new runtime symbol. `CodegenCtx` and CPU-state layouts
 are unchanged; the common and NDS profiles are unchanged.
 
+### Straight-line run accounting
+
+`ARMV4T_GBA_HAS_RUN_INSTRUCTION_ACCOUNTING` provides plain C emission with
+one counter addition per straight-line run. Emit `emit_instruction_run_begin`
+with the run length, then use the five-argument `emit_instr` overload with the
+number of instructions remaining, including the current one:
+
+```cpp
+out += ArmCodegen::emit_instruction_run_begin(counter, 2);
+out += ArmCodegen::emit_instr(first, context, &missing, counter, 2);
+out += ArmCodegen::emit_instr(last, context, &missing, counter, 1);
+```
+
+Ordinary instruction bodies emit no counter update in this form. An early
+pre-execution yield or an undefined/unsupported rejection refunds the unexecuted
+suffix; condition-failed and NV fetches remain counted. A control transfer must
+finish its run (`instruction_run_ends_after`); malformed longer suffixes are
+rejected by the emitter.
+
+Consumers split runs at actual control targets and disjoint spans. Additional
+alias/resume entries charge only their remaining suffix and enter the existing
+body; normal fall-through skips that entry charge. Native-region fallback
+entries obey the same rule. Charge before the first external guard, and use
+`emit_instruction_run_refund` before a guard leaves without executing the
+current instruction. Accepted native regions bypass these charges and settle
+once. A consumer callback that can unwind must settle/cancel the pending run or
+make its accounting unavailable; the plain C emitter cannot catch host exceptions.
+These rules also apply to exact-timing BIOS bodies and runtime overlays. No
+CPU-state layout or runtime ABI changes are required. Empty counter expressions
+retain the existing output; the older single-instruction overload remains available.
+
 ## Interpreter storage contracts
 
 The common interpreter retains the structured `CPUState` API. An overload
