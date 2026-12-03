@@ -23,6 +23,9 @@
 
 #pragma once
 
+// Consumers can retain the old emission API until this capability is present.
+#define ARMV4T_GBA_HAS_GUEST_INSTRUCTION_ACCOUNTING 1
+
 #include <cstdint>
 #include <string>
 #include <unordered_map>
